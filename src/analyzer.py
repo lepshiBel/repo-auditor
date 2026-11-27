@@ -161,6 +161,10 @@ def detect_tech_stack(file_paths: list[str], repo_root: str) -> list[str]:
             detected.add(".NET / C#")
         elif lower_name.startswith("test_") and lower_name.endswith(".py"):
             detected.add("Pytest")
+        elif lower_name.endswith((".ts", ".tsx")):
+            detected.add("TypeScript")
+        elif lower_name.endswith(".vue"):
+            detected.add("Vue")
 
         # Check parent folder hints such as .github workflows
         rel_parts = os.path.relpath(full_path, repo_root).split(os.sep)
