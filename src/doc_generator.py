@@ -1,5 +1,6 @@
 """File I/O module for loading custom ignore rules and exporting README/audit reports."""
 
+import json
 import os
 from datetime import datetime
 from typing import Any
@@ -57,7 +58,7 @@ def _infer_quickstart_commands(primary_language: str, tech_stack: list[str]) -> 
             "python main.py\n"
             "```"
         )
-    if primary_language in {"TypeScript", "JavaScript", "Vue"} or "Node.js / npm" in stack_set:
+    if primary_language in {"TypeScript", "JavaScript", "Vue", "Svelte"} or "Node.js / npm" in stack_set:
         return (
             "```bash\n"
             "npm install\n"
@@ -85,6 +86,13 @@ def _infer_quickstart_commands(primary_language: str, tech_stack: list[str]) -> 
             "go run .\n"
             "```"
         )
+    if primary_language == "Dart" or "Flutter / Dart" in stack_set:
+        return (
+            "```bash\n"
+            "flutter pub get\n"
+            "flutter run\n"
+            "```"
+        )
 
     return (
         "```bash\n"
@@ -100,6 +108,8 @@ def build_readme_content(report: dict[str, Any]) -> str:
     languages = report.get("languages", [])
     tech_stack = report.get("tech_stack", [])
     largest_files = report.get("largest_files", [])
+    health = report.get("health", {"grade": "N/A", "score": 0})
+    tree_diagram = report.get("directory_tree", "")
     primary_lang = languages[0]["language"] if languages else "Unknown"
     generated_date = datetime.now().strftime("%Y-%m-%d")
 
@@ -111,6 +121,7 @@ def build_readme_content(report: dict[str, Any]) -> str:
         "## Overview",
         "",
         f"- **Primary Language:** {primary_lang}",
+        f"- **Repository Health:** Grade {health['grade']} ({health['score']}/100)",
         f"- **Total Scanned Files:** {report['total_files']}",
         f"- **Lines of Code (LOC):** {report['total_code_lines']}",
         f"- **Documentation / Comment Ratio:** {report['comment_ratio']}%",
@@ -123,6 +134,18 @@ def build_readme_content(report: dict[str, Any]) -> str:
         lines.extend(f"- {item}" for item in tech_stack)
     else:
         lines.append("- Standard / No framework signature files detected")
+
+    if tree_diagram:
+        lines.extend(
+            [
+                "",
+                "## Project Structure",
+                "",
+                "```text",
+                tree_diagram,
+                "```",
+            ]
+        )
 
     lines.extend(
         [
@@ -170,6 +193,7 @@ def build_audit_report_content(report: dict[str, Any]) -> str:
     """Generate a detailed plain-text technical audit report including TODO items."""
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     todos = report.get("todos", [])
+    health = report.get("health", {"grade": "N/A", "score": 0, "tips": []})
 
     lines: list[str] = [
         "=" * 60,
@@ -178,7 +202,8 @@ def build_audit_report_content(report: dict[str, Any]) -> str:
         f"Target path:  {report['repo_path']}",
         "=" * 60,
         "",
-        "1. SUMMARY METRICS",
+        "1. SUMMARY METRICS & HEALTH SCORE",
+        f"   - Health Score:        Grade {health['grade']} ({health['score']}/100)",
         f"   - Total files:         {report['total_files']}",
         f"   - Total lines:         {report['total_lines']}",
         f"   - Code lines (LOC):    {report['total_code_lines']}",
@@ -205,6 +230,15 @@ def build_audit_report_content(report: dict[str, Any]) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+def build_json_report_content(report: dict[str, Any]) -> str:
+    """Serialize the full audit report dictionary into a formatted JSON string."""
+    payload = {
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        **report,
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
 def export_to_file(content: str, output_path: str) -> str:

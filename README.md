@@ -5,28 +5,53 @@
 ## Overview
 
 - **Primary Language:** Python
-- **Total Scanned Files:** 14
-- **Lines of Code (LOC):** 944
-- **Documentation / Comment Ratio:** 1.3%
+- **Repository Health:** Grade B (85/100)
+- **Total Scanned Files:** 15
+- **Lines of Code (LOC):** 1287
+- **Documentation / Comment Ratio:** 0.9%
 
 ## Detected Tech Stack
 
 - Pytest
 - Python (pip)
 
+## Project Structure
+
+```text
+repo-auditor/
+├── data/
+│   ├── audit_history.db
+│   └── sample_ignore.txt
+├── src/
+│   ├── __init__.py
+│   ├── analyzer.py
+│   ├── database.py
+│   ├── doc_generator.py
+│   ├── exceptions.py
+│   ├── scanner.py
+│   └── ui.py
+├── tests/
+│   ├── __init__.py
+│   └── test_analyzer.py
+├── .gitignore
+├── main.py
+├── README.md
+└── requirements.txt
+```
+
 ## Language Breakdown
 
 | Language | Files | Code Lines | Comment Lines | Share |
 | :--- | :---: | :---: | :---: | :---: |
-| Python | 9 | 918 | 12 | 97.2% |
-| Other | 4 | 26 | 0 | 2.8% |
-| Markdown | 1 | 0 | 0 | 0.0% |
+| Python | 10 | 1232 | 12 | 95.7% |
+| Markdown | 1 | 29 | 0 | 2.3% |
+| Other | 4 | 26 | 0 | 2.0% |
 
 ## Key Modules & Largest Files
 
-- `src\analyzer.py` (Python — 234 LOC)
-- `src\doc_generator.py` (Python — 191 LOC)
-- `main.py` (Python — 169 LOC)
+- `src\analyzer.py` (Python — 408 LOC)
+- `src\doc_generator.py` (Python — 222 LOC)
+- `main.py` (Python — 220 LOC)
 - `src\database.py` (Python — 119 LOC)
 - `tests\test_analyzer.py` (Python — 119 LOC)
 
