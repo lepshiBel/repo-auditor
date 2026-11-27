@@ -1,4 +1,6 @@
-"""Unit tests for RepoAuditor scanner, multi-language analyzer, database, and file I/O."""
+"""Unit tests for RepoAuditor v2.0 scanner, multi-language analyzer, health score, DB, and I/O."""
+
+import json
 
 import pytest
 
@@ -6,6 +8,7 @@ from src.analyzer import analyze_repository, detect_language
 from src.database import compare_with_previous, fetch_recent_audits, save_audit_record
 from src.doc_generator import (
     build_audit_report_content,
+    build_json_report_content,
     build_readme_content,
     export_to_file,
     load_ignore_rules,
@@ -15,12 +18,16 @@ from src.scanner import scan_repository_files
 
 
 def test_detect_language_extensions() -> None:
-    """Verify language detection across multiple programming and markup extensions."""
+    """Verify language detection across 55+ supported extensions and special filenames."""
     assert detect_language("app.py") == "Python"
     assert detect_language("Component.vue") == "Vue"
     assert detect_language("service.ts") == "TypeScript"
     assert detect_language("Program.cs") == "C#"
     assert detect_language("engine.cpp") == "C++"
+    assert detect_language("widget.dart") == "Dart"
+    assert detect_language("infra.tf") == "Terraform"
+    assert detect_language("schema.graphql") == "GraphQL"
+    assert detect_language("Dockerfile") == "Docker"
     assert detect_language("unknown.xyz") == "Other"
 
 
@@ -70,6 +77,31 @@ def test_multi_language_analysis_and_todos(tmp_path) -> None:
     assert "TypeScript" in report["tech_stack"]
     assert len(report["todos"]) == 1
     assert "TODO: add CLI flags" in report["todos"][0]["text"]
+
+
+def test_health_score_and_directory_tree(tmp_path) -> None:
+    """Verify Repository Health Score grading and ASCII directory tree generation."""
+    project_dir = tmp_path / "healthy_repo"
+    src_dir = project_dir / "src"
+    tests_dir = project_dir / "tests"
+    src_dir.mkdir(parents=True)
+    tests_dir.mkdir(parents=True)
+
+    (project_dir / "README.md").write_text("# Healthy Repo\n", encoding="utf-8")
+    (project_dir / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    (project_dir / "requirements.txt").write_text("pytest>=8.0.0\n", encoding="utf-8")
+    (src_dir / "core.py").write_text("# Core logic\ndef add(a, b):\n    return a + b\n", encoding="utf-8")
+    (tests_dir / "test_core.py").write_text("# Unit test\ndef test_add():\n    assert True\n", encoding="utf-8")
+
+    report = analyze_repository(str(project_dir))
+    health = report["health"]
+    tree = report["directory_tree"]
+
+    assert health["score"] == 100
+    assert health["grade"] == "A"
+    assert "healthy_repo/" in tree
+    assert "src/" in tree
+    assert "core.py" in tree
 
 
 def test_custom_ignore_rules_loader(tmp_path) -> None:
@@ -130,8 +162,8 @@ def test_sqlite_history_and_delta_comparison(tmp_path) -> None:
     assert len(records) == 2
 
 
-def test_readme_and_audit_export(tmp_path) -> None:
-    """Verify generating and exporting README.md and plain-text audit reports."""
+def test_readme_audit_and_json_export(tmp_path) -> None:
+    """Verify generating and exporting README.md, plain-text, and JSON reports."""
     project_dir = tmp_path / "export_demo"
     project_dir.mkdir()
     (project_dir / "index.js").write_text("console.log('hi');\n", encoding="utf-8")
@@ -139,9 +171,16 @@ def test_readme_and_audit_export(tmp_path) -> None:
     report = analyze_repository(str(project_dir))
     readme_md = build_readme_content(report)
     audit_txt = build_audit_report_content(report)
+    audit_json = build_json_report_content(report)
 
     readme_out = export_to_file(readme_md, str(tmp_path / "README.md"))
     audit_out = export_to_file(audit_txt, str(tmp_path / "AUDIT.txt"))
+    json_out = export_to_file(audit_json, str(tmp_path / "AUDIT.json"))
 
     assert "# export_demo" in open(readme_out, encoding="utf-8").read()
+    assert "## Project Structure" in open(readme_out, encoding="utf-8").read()
     assert "REPOSITORY AUDIT REPORT: export_demo" in open(audit_out, encoding="utf-8").read()
+
+    parsed_json = json.loads(open(json_out, encoding="utf-8").read())
+    assert parsed_json["repo_name"] == "export_demo"
+    assert parsed_json["total_files"] == 1
