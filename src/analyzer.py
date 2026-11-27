@@ -1,9 +1,16 @@
-"""Multi-language code analyzer, stack detector, health scorer, and tree builder."""
+"""Multi-language code analyzer, manifest parser, pre-push safety checker, and tree builder."""
 
+import json
 import os
+import re
 from typing import Any, Optional
 
-from src.scanner import read_file_lines_generator, scan_repository_files
+from src.scanner import (
+    parse_repo_gitignore,
+    read_file_lines_generator,
+    scan_repository_files,
+    scan_workspace_for_safety,
+)
 
 # Expanded mapping of 55+ file extensions to programming/markup languages
 LANGUAGE_EXTENSIONS: dict[str, str] = {
@@ -72,7 +79,6 @@ LANGUAGE_EXTENSIONS: dict[str, str] = {
     ".md": "Markdown",
 }
 
-# Single-line comment prefixes per language for accurate LOC vs comment counting
 COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     "Python": ("#",),
     "Shell": ("#",),
@@ -120,7 +126,6 @@ COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     "Less": ("//",),
 }
 
-# Multi-line block comment and docstring delimiter pairs per language
 BLOCK_COMMENT_DELIMITERS: dict[str, tuple[tuple[str, str], ...]] = {
     "Python": (('"""', '"""'), ("'''", "'''")),
     "JavaScript": (("/*", "*/"),),
@@ -154,7 +159,6 @@ BLOCK_COMMENT_DELIMITERS: dict[str, tuple[tuple[str, str], ...]] = {
     "Terraform": (("/*", "*/"),),
 }
 
-# Signature files used to automatically infer project frameworks and tooling
 STACK_SIGNATURES: dict[str, str] = {
     "requirements.txt": "Python (pip)",
     "pyproject.toml": "Python (Poetry/PEP 621)",
@@ -187,6 +191,31 @@ STACK_SIGNATURES: dict[str, str] = {
 }
 
 TODO_MARKERS: tuple[str, ...] = ("TODO", "FIXME", "HACK", "BUG", "NOTE")
+
+# Pattern for detecting hardcoded secrets or credentials in source code
+SECRET_ASSIGNMENT_PATTERN = re.compile(
+    r"""(?i)\b(api_?key|secret_?key|auth_?token|access_?token|password|passwd|private_?key)\b\s*[:=]\s*['"]([^'"]{8,})['"]"""
+)
+
+RISKY_FILENAMES: set[str] = {
+    ".env",
+    ".env.local",
+    ".env.production",
+    ".DS_Store",
+    "id_rsa",
+    "credentials.json",
+}
+
+RISKY_EXTENSIONS: set[str] = {
+    ".db",
+    ".sqlite",
+    ".sqlite3",
+    ".pem",
+    ".key",
+    ".p12",
+}
+
+MAX_SAFE_FILE_BYTES: int = 5 * 1024 * 1024  # 5 MB threshold
 
 
 def detect_language(file_path: str) -> str:
@@ -225,13 +254,11 @@ def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
 
         is_comment = False
 
-        # Handle ongoing multi-line block comment or docstring
         if active_block_end is not None:
             is_comment = True
             if active_block_end in stripped:
                 active_block_end = None
         else:
-            # Check if line starts a single-line or multi-line block comment / docstring
             for start_tok, end_tok in block_delimiters:
                 if stripped.startswith(start_tok):
                     is_comment = True
@@ -240,7 +267,6 @@ def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
                         active_block_end = end_tok
                     break
 
-            # Fallback to single-line comment prefix check
             if not is_comment and prefixes and stripped.startswith(prefixes):
                 is_comment = True
 
@@ -268,6 +294,44 @@ def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
         "blank_lines": blank_lines,
         "todos": todos,
     }
+
+
+def extract_manifest_dependencies(repo_root: str) -> list[str]:
+    """Parse package.json and requirements.txt to discover actual libraries and frameworks."""
+    discovered: set[str] = set()
+
+    # 1. Inspect package.json (Vue, React, Pinia, Vite, Tailwind, etc.)
+    pkg_json_path = os.path.join(repo_root, "package.json")
+    if os.path.isfile(pkg_json_path):
+        try:
+            with open(pkg_json_path, "r", encoding="utf-8") as file_obj:
+                pkg_data = json.load(file_obj)
+            all_deps: dict[str, Any] = {}
+            all_deps.update(pkg_data.get("dependencies", {}))
+            all_deps.update(pkg_data.get("devDependencies", {}))
+
+            for dep_name, dep_ver in all_deps.items():
+                clean_ver = str(dep_ver).lstrip("^~")
+                discovered.add(f"{dep_name} ({clean_ver})")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    # 2. Inspect requirements.txt (pytest, pygame, fastapi, numpy, etc.)
+    req_txt_path = os.path.join(repo_root, "requirements.txt")
+    if os.path.isfile(req_txt_path):
+        try:
+            with open(req_txt_path, "r", encoding="utf-8") as file_obj:
+                for raw_line in file_obj:
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or line.startswith("-"):
+                        continue
+                    pkg_name = re.split(r"[=<>!~;]", line, maxsplit=1)[0].strip()
+                    if pkg_name:
+                        discovered.add(pkg_name)
+        except OSError:
+            pass
+
+    return sorted(discovered)
 
 
 def detect_tech_stack(file_paths: list[str], repo_root: str) -> list[str]:
@@ -300,6 +364,84 @@ def detect_tech_stack(file_paths: list[str], repo_root: str) -> list[str]:
     return sorted(detected)
 
 
+def run_pre_push_audit(repo_root: str, clean_source_files: list[str]) -> list[dict[str, str]]:
+    """Scan repository for unignored secrets, databases, OS junk, and oversized files."""
+    warnings: list[dict[str, str]] = []
+    has_gitignore = os.path.isfile(os.path.join(repo_root, ".gitignore"))
+    _, gi_exts, gi_names = parse_repo_gitignore(repo_root)
+
+    if not has_gitignore:
+        warnings.append(
+            {
+                "severity": "HIGH",
+                "target": ".gitignore",
+                "message": "Missing .gitignore file; local artifacts may leak into Git.",
+            }
+        )
+
+    workspace_files = scan_workspace_for_safety(repo_root)
+    for full_path in workspace_files:
+        rel_path = os.path.relpath(full_path, repo_root)
+        filename = os.path.basename(full_path)
+        _, ext = os.path.splitext(filename)
+        lower_ext = ext.lower()
+
+        # Check risky filenames (.env, .DS_Store, etc.) if not explicitly ignored in .gitignore
+        if filename in RISKY_FILENAMES and filename not in gi_names:
+            warnings.append(
+                {
+                    "severity": "HIGH" if filename.startswith(".env") else "LOW",
+                    "target": rel_path,
+                    "message": f"Sensitive or OS-specific file '{filename}' is not listed in .gitignore.",
+                }
+            )
+
+        # Check database / private key extensions if not ignored in .gitignore
+        if lower_ext in RISKY_EXTENSIONS and lower_ext not in gi_exts and filename not in gi_names:
+            warnings.append(
+                {
+                    "severity": "MEDIUM",
+                    "target": rel_path,
+                    "message": f"Database or key file ('{lower_ext}') is not excluded in .gitignore.",
+                }
+            )
+
+        # Check oversized files (> 5 MB)
+        try:
+            file_size = os.path.getsize(full_path)
+            if file_size > MAX_SAFE_FILE_BYTES:
+                size_mb = round(file_size / (1024 * 1024), 1)
+                warnings.append(
+                    {
+                        "severity": "MEDIUM",
+                        "target": rel_path,
+                        "message": f"Large file detected ({size_mb} MB); consider Git LFS or .gitignore.",
+                    }
+                )
+        except OSError:
+            pass
+
+    # Scan source files for potential hardcoded secrets
+    for src_path in clean_source_files:
+        rel_path = os.path.relpath(src_path, repo_root)
+        if "test_" in os.path.basename(src_path).lower():
+            continue
+
+        for line_num, raw_line in enumerate(read_file_lines_generator(src_path), start=1):
+            match = SECRET_ASSIGNMENT_PATTERN.search(raw_line)
+            if match:
+                key_name = match.group(1)
+                warnings.append(
+                    {
+                        "severity": "HIGH",
+                        "target": f"{rel_path}:{line_num}",
+                        "message": f"Potential hardcoded credential assigned to '{key_name}'.",
+                    }
+                )
+
+    return warnings
+
+
 def build_directory_tree(file_paths: list[str], repo_root: str, max_items: int = 45) -> str:
     """Build a clean ASCII tree diagram from scanned relative file paths."""
     root_name = os.path.basename(repo_root)
@@ -317,7 +459,6 @@ def build_directory_tree(file_paths: list[str], repo_root: str, max_items: int =
 
     def _walk_tree(node: dict[str, Any], prefix: str) -> None:
         nonlocal counter
-        # Sort directories before files alphabetically
         entries = sorted(node.items(), key=lambda item: (len(item[1]) == 0, item[0].lower()))
         for idx, (name, children) in enumerate(entries):
             if counter >= max_items:
@@ -352,19 +493,16 @@ def calculate_health_score(
     rel_paths_lower = [os.path.relpath(p, repo_root).lower() for p in file_paths]
     filenames_lower = {os.path.basename(p).lower() for p in file_paths}
 
-    # 1. Documentation check (25 pts)
     if any(name.startswith("readme") for name in filenames_lower):
         score += 25
     else:
         tips.append("Add a README.md file to explain project setup and purpose (+25 pts).")
 
-    # 2. Git hygiene check (15 pts)
     if os.path.isfile(os.path.join(repo_root, ".gitignore")):
         score += 15
     else:
         tips.append("Create a .gitignore file to keep build artifacts out of Git (+15 pts).")
 
-    # 3. Automated tests check (25 pts)
     has_tests = any(
         "test" in rel_path or rel_path.startswith("tests" + os.sep)
         for rel_path in rel_paths_lower
@@ -374,7 +512,6 @@ def calculate_health_score(
     else:
         tips.append("Add unit tests (e.g., tests/ directory with pytest) (+25 pts).")
 
-    # 4. Dependency / build manifest check (15 pts)
     manifests = {
         "requirements.txt",
         "pyproject.toml",
@@ -390,7 +527,6 @@ def calculate_health_score(
     else:
         tips.append("Include a dependency manifest like requirements.txt or package.json (+15 pts).")
 
-    # 5. Inline & docstring comments ratio check (20 pts)
     if comment_ratio >= 10.0:
         score += 20
     elif comment_ratio >= 5.0:
@@ -503,8 +639,10 @@ def analyze_repository(
     )
 
     tech_stack = detect_tech_stack(file_paths, abs_root)
+    dependencies = extract_manifest_dependencies(abs_root)
     directory_tree = build_directory_tree(file_paths, abs_root)
     health = calculate_health_score(abs_root, file_paths, comment_ratio, len(all_todos))
+    security_warnings = run_pre_push_audit(abs_root, file_paths)
 
     return {
         "repo_name": repo_name,
@@ -517,6 +655,8 @@ def analyze_repository(
         "comment_ratio": comment_ratio,
         "health": health,
         "tech_stack": tech_stack,
+        "dependencies": dependencies,
+        "security_warnings": security_warnings,
         "languages": language_breakdown,
         "largest_files": largest_files,
         "directory_tree": directory_tree,
