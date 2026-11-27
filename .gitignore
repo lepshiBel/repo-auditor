@@ -1,0 +1,20 @@
+# Python & virtual environment
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Databases & generated output
+*.db
+*.sqlite3
+output/
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# IDE settings
+.vscode/
+.idea/
