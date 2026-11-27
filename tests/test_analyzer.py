@@ -184,3 +184,29 @@ def test_readme_audit_and_json_export(tmp_path) -> None:
     parsed_json = json.loads(open(json_out, encoding="utf-8").read())
     assert parsed_json["repo_name"] == "export_demo"
     assert parsed_json["total_files"] == 1
+
+
+def test_multiline_comments_and_docstrings(tmp_path) -> None:
+    """Verify accurate counting of Python docstrings and C-style /* ... */ block comments."""
+    project_dir = tmp_path / "comments_demo"
+    project_dir.mkdir()
+
+    (project_dir / "module.py").write_text(
+        '"""Module docstring."""\n'
+        "def greet():\n"
+        '    """\n'
+        "    Multi-line docstring.\n"
+        '    """\n'
+        "    return 'hi'\n",
+        encoding="utf-8",
+    )
+    (project_dir / "styles.css").write_text(
+        "/* Multi-line\n"
+        "   CSS comment */\n"
+        "body { margin: 0; }\n",
+        encoding="utf-8",
+    )
+
+    report = analyze_repository(str(project_dir))
+    assert report["total_comment_lines"] == 6
+    assert report["total_code_lines"] == 3

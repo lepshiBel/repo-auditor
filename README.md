@@ -5,10 +5,10 @@
 ## Overview
 
 - **Primary Language:** Python
-- **Repository Health:** Grade B (85/100)
+- **Repository Health:** Grade A (92/100)
 - **Total Scanned Files:** 15
-- **Lines of Code (LOC):** 1342
-- **Documentation / Comment Ratio:** 0.9%
+- **Lines of Code (LOC):** 1312
+- **Documentation / Comment Ratio:** 8.7%
 
 ## Detected Tech Stack
 
@@ -43,17 +43,17 @@ repo-auditor/
 
 | Language | Files | Code Lines | Comment Lines | Share |
 | :--- | :---: | :---: | :---: | :---: |
-| Python | 10 | 1264 | 12 | 94.2% |
-| Markdown | 1 | 52 | 0 | 3.9% |
-| Other | 4 | 26 | 0 | 1.9% |
+| Python | 10 | 1234 | 114 | 94.1% |
+| Markdown | 1 | 52 | 0 | 4.0% |
+| Other | 4 | 26 | 0 | 2.0% |
 
 ## Key Modules & Largest Files
 
-- `src\analyzer.py` (Python — 408 LOC)
-- `src\doc_generator.py` (Python — 222 LOC)
-- `main.py` (Python — 220 LOC)
-- `tests\test_analyzer.py` (Python — 151 LOC)
-- `src\database.py` (Python — 119 LOC)
+- `src\analyzer.py` (Python — 447 LOC)
+- `src\doc_generator.py` (Python — 215 LOC)
+- `main.py` (Python — 212 LOC)
+- `tests\test_analyzer.py` (Python — 164 LOC)
+- `src\scanner.py` (Python — 73 LOC)
 
 ## Quick Start
 

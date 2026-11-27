@@ -1,7 +1,7 @@
 """Multi-language code analyzer, stack detector, health scorer, and tree builder."""
 
 import os
-from typing import Any
+from typing import Any, Optional
 
 from src.scanner import read_file_lines_generator, scan_repository_files
 
@@ -90,9 +90,9 @@ COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     "JavaScript (React)": ("//",),
     "TypeScript": ("//",),
     "TypeScript (React)": ("//",),
-    "Vue": ("//", "<!--"),
-    "Svelte": ("//", "<!--"),
-    "Astro": ("//", "<!--"),
+    "Vue": ("//",),
+    "Svelte": ("//",),
+    "Astro": ("//",),
     "C#": ("//",),
     "F#": ("//",),
     "C++": ("//",),
@@ -115,12 +115,43 @@ COMMENT_PREFIXES: dict[str, tuple[str, ...]] = {
     "GraphQL": ("#",),
     "Assembly": (";", "#"),
     "Batch": ("REM", "::"),
-    "CSS": ("/*",),
-    "SCSS": ("//", "/*"),
+    "SCSS": ("//",),
     "Sass": ("//",),
     "Less": ("//",),
-    "HTML": ("<!--",),
-    "XML": ("<!--",),
+}
+
+# Multi-line block comment and docstring delimiter pairs per language
+BLOCK_COMMENT_DELIMITERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "Python": (('"""', '"""'), ("'''", "'''")),
+    "JavaScript": (("/*", "*/"),),
+    "JavaScript (React)": (("/*", "*/"),),
+    "TypeScript": (("/*", "*/"),),
+    "TypeScript (React)": (("/*", "*/"),),
+    "Vue": (("/*", "*/"), ("<!--", "-->")),
+    "Svelte": (("/*", "*/"), ("<!--", "-->")),
+    "Astro": (("/*", "*/"), ("<!--", "-->")),
+    "C#": (("/*", "*/"),),
+    "F#": (("(*", "*)"),),
+    "C++": (("/*", "*/"),),
+    "C": (("/*", "*/"),),
+    "C/C++ Header": (("/*", "*/"),),
+    "C++ Header": (("/*", "*/"),),
+    "Java": (("/*", "*/"),),
+    "Kotlin": (("/*", "*/"),),
+    "Scala": (("/*", "*/"),),
+    "Groovy": (("/*", "*/"),),
+    "Go": (("/*", "*/"),),
+    "Rust": (("/*", "*/"),),
+    "PHP": (("/*", "*/"),),
+    "Swift": (("/*", "*/"),),
+    "Dart": (("/*", "*/"),),
+    "CSS": (("/*", "*/"),),
+    "SCSS": (("/*", "*/"),),
+    "Less": (("/*", "*/"),),
+    "HTML": (("<!--", "-->"),),
+    "XML": (("<!--", "-->"),),
+    "SQL": (("/*", "*/"),),
+    "Terraform": (("/*", "*/"),),
 }
 
 # Signature files used to automatically infer project frameworks and tooling
@@ -171,9 +202,10 @@ def detect_language(file_path: str) -> str:
 
 
 def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
-    """Analyze a single file and return line counts, comments, and TODO markers."""
+    """Analyze a single file and return line counts, block/inline comments, and TODO markers."""
     language = detect_language(file_path)
     prefixes = COMMENT_PREFIXES.get(language, ())
+    block_delimiters = BLOCK_COMMENT_DELIMITERS.get(language, ())
     rel_path = os.path.relpath(file_path, repo_root)
 
     total_lines = 0
@@ -181,6 +213,7 @@ def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
     comment_lines = 0
     code_lines = 0
     todos: list[dict[str, Any]] = []
+    active_block_end: Optional[str] = None
 
     for line_num, raw_line in enumerate(read_file_lines_generator(file_path), start=1):
         total_lines += 1
@@ -190,7 +223,28 @@ def inspect_single_file(file_path: str, repo_root: str) -> dict[str, Any]:
             blank_lines += 1
             continue
 
-        if prefixes and stripped.startswith(prefixes):
+        is_comment = False
+
+        # Handle ongoing multi-line block comment or docstring
+        if active_block_end is not None:
+            is_comment = True
+            if active_block_end in stripped:
+                active_block_end = None
+        else:
+            # Check if line starts a single-line or multi-line block comment / docstring
+            for start_tok, end_tok in block_delimiters:
+                if stripped.startswith(start_tok):
+                    is_comment = True
+                    rest_of_line = stripped[len(start_tok):]
+                    if end_tok not in rest_of_line:
+                        active_block_end = end_tok
+                    break
+
+            # Fallback to single-line comment prefix check
+            if not is_comment and prefixes and stripped.startswith(prefixes):
+                is_comment = True
+
+        if is_comment:
             comment_lines += 1
         else:
             code_lines += 1
@@ -336,7 +390,7 @@ def calculate_health_score(
     else:
         tips.append("Include a dependency manifest like requirements.txt or package.json (+15 pts).")
 
-    # 5. Inline code comments ratio check (20 pts)
+    # 5. Inline & docstring comments ratio check (20 pts)
     if comment_ratio >= 10.0:
         score += 20
     elif comment_ratio >= 5.0:
