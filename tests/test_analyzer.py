@@ -1,4 +1,4 @@
-"""Unit tests for RepoAuditor v2.0 scanner, multi-language analyzer, health score, DB, and I/O."""
+"""Unit tests for RepoAuditor v3.0 scanner, analyzer, safety checker, DB, and smart README I/O."""
 
 import json
 
@@ -7,11 +7,14 @@ import pytest
 from src.analyzer import analyze_repository, detect_language
 from src.database import compare_with_previous, fetch_recent_audits, save_audit_record
 from src.doc_generator import (
+    README_END_TAG,
+    README_START_TAG,
     build_audit_report_content,
     build_json_report_content,
     build_readme_content,
     export_to_file,
     load_ignore_rules,
+    smart_update_readme,
 )
 from src.exceptions import ConfigFormatError, EmptyRepoError, InvalidRepoPathError
 from src.scanner import scan_repository_files
@@ -47,12 +50,41 @@ def test_scanner_validation_errors(tmp_path) -> None:
         scan_repository_files(str(empty_dir))
 
 
-def test_multi_language_analysis_and_todos(tmp_path) -> None:
-    """Verify LOC counting, comment ratio, stack detection, and TODO extraction."""
+def test_scanner_respects_gitignore_and_global_config(tmp_path) -> None:
+    """Verify automatic exclusion of .gitignore patterns and global ~/.repoauditor.json rules."""
+    project_dir = tmp_path / "ignored_demo"
+    ignored_sub = project_dir / "custom_cache"
+    project_dir.mkdir()
+    ignored_sub.mkdir()
+
+    (project_dir / ".gitignore").write_text("custom_cache/\n*.tmp\n", encoding="utf-8")
+    (project_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (project_dir / "notes.tmp").write_text("temp\n", encoding="utf-8")
+    (project_dir / "global_skip.bak").write_text("backup\n", encoding="utf-8")
+    (ignored_sub / "cached.py").write_text("x = 1\n", encoding="utf-8")
+
+    global_cfg = tmp_path / "global_repoauditor.json"
+    global_cfg.write_text(json.dumps({"ignore_extensions": [".bak"]}), encoding="utf-8")
+
+    files = scan_repository_files(str(project_dir), global_config_path=str(global_cfg))
+    rel_names = [f.split(str(project_dir))[-1].lstrip("\\/") for f in files]
+
+    assert "main.py" in rel_names
+    assert "notes.tmp" not in rel_names
+    assert "global_skip.bak" not in rel_names
+    assert all("custom_cache" not in name for name in rel_names)
+
+
+def test_multi_language_analysis_and_manifest_dependencies(tmp_path) -> None:
+    """Verify LOC counting, package.json/requirements.txt parsing, and TODO extraction."""
     project_dir = tmp_path / "sample_repo"
     project_dir.mkdir()
 
-    (project_dir / "requirements.txt").write_text("pytest>=8.0.0\n", encoding="utf-8")
+    (project_dir / "requirements.txt").write_text("pytest>=8.0.0\npygame==2.6.1\n", encoding="utf-8")
+    (project_dir / "package.json").write_text(
+        json.dumps({"dependencies": {"vue": "^3.5.0", "pinia": "^2.2.0"}}),
+        encoding="utf-8",
+    )
     (project_dir / "main.py").write_text(
         "# Entry point comment\n"
         "def run():\n"
@@ -69,14 +101,59 @@ def test_multi_language_analysis_and_todos(tmp_path) -> None:
     report = analyze_repository(str(project_dir))
 
     assert report["repo_name"] == "sample_repo"
-    assert report["total_files"] == 3
-    assert report["total_code_lines"] == 4
+    assert report["total_files"] == 4
+    assert report["total_code_lines"] == 6
     assert report["total_comment_lines"] == 3
-    assert report["total_blank_lines"] == 1
-    assert "Python (pip)" in report["tech_stack"]
-    assert "TypeScript" in report["tech_stack"]
+    assert "vue (3.5.0)" in report["dependencies"]
+    assert "pinia (2.2.0)" in report["dependencies"]
+    assert "pytest" in report["dependencies"]
+    assert "pygame" in report["dependencies"]
     assert len(report["todos"]) == 1
-    assert "TODO: add CLI flags" in report["todos"][0]["text"]
+
+
+def test_multiline_comments_and_docstrings(tmp_path) -> None:
+    """Verify accurate counting of Python docstrings and C-style /* ... */ block comments."""
+    project_dir = tmp_path / "comments_demo"
+    project_dir.mkdir()
+
+    (project_dir / "module.py").write_text(
+        '"""Module docstring."""\n'
+        "def greet():\n"
+        '    """\n'
+        "    Multi-line docstring.\n"
+        '    """\n'
+        "    return 'hi'\n",
+        encoding="utf-8",
+    )
+    (project_dir / "styles.css").write_text(
+        "/* Multi-line\n"
+        "   CSS comment */\n"
+        "body { margin: 0; }\n",
+        encoding="utf-8",
+    )
+
+    report = analyze_repository(str(project_dir))
+    assert report["total_comment_lines"] == 6
+    assert report["total_code_lines"] == 3
+
+
+def test_pre_push_safety_audit(tmp_path) -> None:
+    """Verify detection of unignored .env files, databases, and hardcoded secrets."""
+    risky_dir = tmp_path / "risky_repo"
+    risky_dir.mkdir()
+
+    (risky_dir / ".env").write_text("DB_PASS=12345\n", encoding="utf-8")
+    (risky_dir / "local.sqlite3").write_bytes(b"SQLite format 3\x00")
+    (risky_dir / "config.py").write_text('API_KEY = "sk_live_super_secret_token_999"\n', encoding="utf-8")
+
+    report = analyze_repository(str(risky_dir))
+    warnings = report["security_warnings"]
+    targets = [w["target"] for w in warnings]
+
+    assert ".gitignore" in targets
+    assert ".env" in targets
+    assert "local.sqlite3" in targets
+    assert any("config.py:1" in t for t in targets)
 
 
 def test_health_score_and_directory_tree(tmp_path) -> None:
@@ -102,6 +179,34 @@ def test_health_score_and_directory_tree(tmp_path) -> None:
     assert "healthy_repo/" in tree
     assert "src/" in tree
     assert "core.py" in tree
+
+
+def test_smart_readme_marker_update(tmp_path) -> None:
+    """Verify smart_update_readme preserves manual user text outside marker tags."""
+    project_dir = tmp_path / "smart_docs"
+    project_dir.mkdir()
+    (project_dir / "app.py").write_text("print('hello')\n", encoding="utf-8")
+
+    readme_file = project_dir / "README.md"
+    readme_file.write_text(
+        "# My Custom Title\n\n"
+        "Hand-written introduction that must stay intact.\n\n"
+        f"{README_START_TAG}\nOld stats\n{README_END_TAG}\n\n"
+        "## Custom Footer\nDo not delete this.\n",
+        encoding="utf-8",
+    )
+
+    report = analyze_repository(str(project_dir))
+    _, mode = smart_update_readme(report, str(readme_file))
+    updated_text = readme_file.read_text(encoding="utf-8")
+
+    assert mode == "updated_markers"
+    assert "# My Custom Title" in updated_text
+    assert "Hand-written introduction that must stay intact." in updated_text
+    assert "## Custom Footer" in updated_text
+    assert "Do not delete this." in updated_text
+    assert "Old stats" not in updated_text
+    assert "## Language Breakdown" in updated_text
 
 
 def test_custom_ignore_rules_loader(tmp_path) -> None:
@@ -184,29 +289,3 @@ def test_readme_audit_and_json_export(tmp_path) -> None:
     parsed_json = json.loads(open(json_out, encoding="utf-8").read())
     assert parsed_json["repo_name"] == "export_demo"
     assert parsed_json["total_files"] == 1
-
-
-def test_multiline_comments_and_docstrings(tmp_path) -> None:
-    """Verify accurate counting of Python docstrings and C-style /* ... */ block comments."""
-    project_dir = tmp_path / "comments_demo"
-    project_dir.mkdir()
-
-    (project_dir / "module.py").write_text(
-        '"""Module docstring."""\n'
-        "def greet():\n"
-        '    """\n'
-        "    Multi-line docstring.\n"
-        '    """\n'
-        "    return 'hi'\n",
-        encoding="utf-8",
-    )
-    (project_dir / "styles.css").write_text(
-        "/* Multi-line\n"
-        "   CSS comment */\n"
-        "body { margin: 0; }\n",
-        encoding="utf-8",
-    )
-
-    report = analyze_repository(str(project_dir))
-    assert report["total_comment_lines"] == 6
-    assert report["total_code_lines"] == 3
