@@ -1,0 +1,9 @@
+# Custom ignore rules for RepoAuditor
+# Use 'dir:folder_name' to skip directories and 'ext:.extension' to skip file types
+
+dir:migrations
+dir:legacy
+dir:assets
+ext:.log
+ext:.tmp
+ext:.bak
